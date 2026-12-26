@@ -1,4 +1,5 @@
-import { Application } from '@nativescript/core';
+import { Application, Dialogs } from '@nativescript/core';
+import { evaluateAction } from './action-policy';
 import { Action, SettingsService } from './settings.service';
 import { TaskerService } from './tasker.service';
 import { HistoryService } from './history.service';
@@ -41,6 +42,8 @@ export interface AssistantServiceDeps {
     commandProcessor?: ICommandProcessor;
     intentRecognitionService?: IIntentRecognitionService;
     logger?: ILoggerService;
+    /** Potvrzení citlivé akce (ASI-02); výchozí je dialog, v testech mock. */
+    confirmAction?: (action: Action) => Promise<boolean>;
 }
 
 /**
@@ -57,6 +60,7 @@ export class AssistantService implements IAssistantService {
     private historyService: IHistoryService;
     private intentRecognitionService: IIntentRecognitionService;
     private commandProcessor: ICommandProcessor;
+    private confirmActionDep?: (action: Action) => Promise<boolean>;
 
     constructor(deps: AssistantServiceDeps = {}) {
         // Constructor injection - umožňuje předat mock implementace v testech
@@ -65,6 +69,7 @@ export class AssistantService implements IAssistantService {
         this.offlineService = deps.offlineService ?? new OfflineService();
         this.notificationService = deps.notificationService ?? new NotificationService();
         this.logger = deps.logger ?? new LoggerService();
+        this.confirmActionDep = deps.confirmAction;
         this.historyService = deps.historyService ?? new HistoryService();
         this.intentRecognitionService = deps.intentRecognitionService ?? new IntentRecognitionService();
         this.commandProcessor = deps.commandProcessor ?? new CommandProcessor({
@@ -150,6 +155,20 @@ export class AssistantService implements IAssistantService {
 
                 await this.speakSafely("Jsem offline. Příkaz byl uložen do fronty.");
 
+                return false;
+            }
+
+            const policy = evaluateAction(matchedAction);
+            if (policy.decision === 'deny') {
+                this.historyService.addCommand(sanitizedCommand, matchedAction.name,
+                    matchedAction.type, 'error', policy.reason);
+                await this.speakSafely(`Akci ${matchedAction.name} nemám povolenou.`);
+                return false;
+            }
+            if (policy.decision === 'confirm' && !(await this.confirmAction(matchedAction))) {
+                this.historyService.addCommand(sanitizedCommand, matchedAction.name,
+                    matchedAction.type, 'error', 'Citlivá akce bez potvrzení: ' + policy.reason);
+                await this.speakSafely('Akce nebyla potvrzena, neprovádím ji.');
                 return false;
             }
 
@@ -281,6 +300,28 @@ export class AssistantService implements IAssistantService {
     /** Zjistí, zda je offline režim aktivní (fronta není prázdná). */
     public isOfflineModeActive(): boolean {
         return this.offlineService.isOfflineModeActive();
+    }
+
+    /**
+     * Potvrzení citlivé akce (ASI-02): TTS dotaz + dialog.
+     * Timeout i odmítnutí znamenají neprovést akci.
+     */
+    private async confirmAction(action: Action): Promise<boolean> {
+        if (this.confirmActionDep) return this.confirmActionDep(action);
+        await this.speakSafely(`Mám provést akci ${action.name}? Potvrď prosím na displeji.`);
+        try {
+            return await Promise.race([
+                Dialogs.confirm({
+                    title: 'Potvrdit akci',
+                    message: `Provést akci „${action.name}“?`,
+                    okButtonText: 'Provést',
+                    cancelButtonText: 'Zrušit',
+                }),
+                new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 30000)),
+            ]);
+        } catch {
+            return false;
+        }
     }
 
     /**

@@ -352,6 +352,14 @@ export class TextToSpeechService {
             console.warn('Google TTS: dosažen lokální měsíční strop znaků, používám nativní TTS.');
             return false;
         }
+        // Znaky rezervujeme PŘED odesláním požadavku, ne až po úspěchu:
+        // při timeoutu/chybě sítě se syntéza mohla na straně Googlu
+        // dokončit a zaúčtovat, i když odpověď nedorazila. Kdyby se
+        // počítalo až po úspěchu, šlo by opakovanými timeouty strop
+        // 800 000 znaků obejít. Rezervace je konzervativní – při HTTP
+        // chybě (403 apod.) se znaky započtou, i když Google neúčtoval;
+        // to je bezpečnější než podcenění spotřeby.
+        this.settingsService.recordGoogleTtsUsage(text.length);
         try {
             const audioConfig: any = {
                 audioEncoding: 'MP3',
@@ -371,7 +379,14 @@ export class TextToSpeechService {
                     headers: this.googleHeaders(apiKey),
                     body: JSON.stringify({
                         input: { text },
-                        voice: { languageCode: config.language, name: voice },
+                        // languageCode odvozujeme z názvu hlasu (cs-CZ-…),
+                        // ne z config.language: jazyk nativního TTS si
+                        // uživatel může nastavit jinak (např. en-US) a
+                        // nesoulad s českým Chirp hlasem Google odmítne.
+                        voice: {
+                            languageCode: TextToSpeechService.googleVoiceLanguageCode(voice),
+                            name: voice
+                        },
                         audioConfig
                     })
                 },
@@ -387,9 +402,8 @@ export class TextToSpeechService {
                 console.warn('Google TTS: odpověď bez audioContent, používám nativní TTS.');
                 return false;
             }
-            // Znaky započítáme až po úspěšné syntéze (Google účtuje za
-            // úspěšně zpracované znaky); cache hit výše se nepočítá.
-            this.settingsService.recordGoogleTtsUsage(text.length);
+            // Znaky už byly rezervovány před požadavkem (viz výše);
+            // cache hit se nepočítá.
             this.cacheGoogleAudio(cacheKey, audioContent);
             return this.playGoogleAudio(audioContent, text);
         } catch (error) {
@@ -457,6 +471,16 @@ export class TextToSpeechService {
             console.warn('Google TTS: nepodařilo se spočítat otisk certifikátu.', error);
             return null;
         }
+    }
+
+    /**
+     * Jazykový kód hlasu Google TTS z jeho názvu, např.
+     * 'cs-CZ-Chirp3-HD-Aoede' -> 'cs-CZ'. Když název nemá očekávaný
+     * tvar, vrací 'cs-CZ' (výchozí hlas aplikace je český).
+     */
+    private static googleVoiceLanguageCode(voice: string): string {
+        const match = /^([a-z]{2,3}-[A-Z]{2})-/.exec(voice || '');
+        return match ? match[1] : 'cs-CZ';
     }
 
     /** Klíč cache fráze: hash textu + hlasu + rychlosti. */

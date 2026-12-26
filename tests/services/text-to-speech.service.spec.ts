@@ -240,7 +240,9 @@ describe('TextToSpeechService – Google Cloud TTS', () => {
         expect(ok).toBe(false);
         expect(fetchFn).toHaveBeenCalledTimes(1);
         expect(playMp3).not.toHaveBeenCalled();
-        expect(settings.getGoogleTtsUsage().chars).toBe(0);
+        // Znaky se rezervují před požadavkem (konzervativně), aby
+        // timeout/chyba nemohly obejít měsíční strop.
+        expect(settings.getGoogleTtsUsage().chars).toBe('Ahoj.'.length);
     });
 
     it('offline/timeout (fetch rejectne) -> fallback bez retry', async () => {
@@ -248,7 +250,17 @@ describe('TextToSpeechService – Google Cloud TTS', () => {
         const ok = await googleService.speak('Ahoj.');
         expect(ok).toBe(false);
         expect(fetchFn).toHaveBeenCalledTimes(1);
-        expect(settings.getGoogleTtsUsage().chars).toBe(0);
+        // I při timeoutu se znaky počítají: syntéza se mohla na straně
+        // Googlu dokončit a zaúčtovat, strop nesmí jít obejít.
+        expect(settings.getGoogleTtsUsage().chars).toBe('Ahoj.'.length);
+    });
+
+    it('languageCode se odvozuje z hlasu, ne z jazyka nativního TTS', async () => {
+        settings.updateTTSLanguage('en-US');
+        const ok = await googleService.speak('Ahoj.');
+        expect(ok).toBe(true);
+        const body = JSON.parse(fetchFn.mock.calls[0][1].body);
+        expect(body.voice).toEqual({ languageCode: 'cs-CZ', name: 'cs-CZ-Chirp3-HD-Aoede' });
     });
 
     it('chyba přehrávání po syntéze -> fallback na nativní', async () => {

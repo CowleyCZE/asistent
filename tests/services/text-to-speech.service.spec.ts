@@ -1,5 +1,6 @@
 import { mockReset } from '../mocks/application-settings.mock';
 import { TextToSpeechService } from '../../app/services/text-to-speech.service';
+import { SettingsService } from '../../app/services/settings.service';
 
 describe('TextToSpeechService', () => {
     let service: TextToSpeechService;
@@ -165,5 +166,135 @@ describe('TextToSpeechService', () => {
 
     it('dispose nevyhodí chybu bez inicializace', () => {
         expect(() => service.dispose()).not.toThrow();
+    });
+});
+
+describe('TextToSpeechService – Google Cloud TTS', () => {
+    let settings: SettingsService;
+    let fetchFn: jest.Mock;
+    let playMp3: jest.Mock;
+    let googleService: TextToSpeechService;
+
+    const okResponse = (audioContent = 'ZmFrZS1tcDM=') => ({
+        ok: true,
+        status: 200,
+        json: async () => ({ audioContent })
+    });
+
+    beforeEach(() => {
+        mockReset();
+        (global as any).android = undefined;
+        settings = new SettingsService();
+        settings.updateGoogleTtsApiKey('test-api-key');
+        settings.updateTtsProvider('google');
+        fetchFn = jest.fn(async () => okResponse());
+        playMp3 = jest.fn(async () => true);
+        googleService = new TextToSpeechService({
+            settingsService: settings,
+            fetchFn: fetchFn as any,
+            playMp3
+        });
+    });
+
+    it('výchozí poskytovatel je nativní, Google je opt-in', () => {
+        mockReset();
+        const fresh = new SettingsService();
+        expect(fresh.getTTSConfig().provider).toBe('native');
+        expect(fresh.getTTSConfig().googleVoice).toBe('cs-CZ-Chirp3-HD-Aoede');
+    });
+
+    it('úspěšná syntéza: POST na text:synthesize, přehrání a započtení znaků', async () => {
+        const ok = await googleService.speak('Světlo je zapnuté.');
+        expect(ok).toBe(true);
+        expect(fetchFn).toHaveBeenCalledTimes(1);
+        const [url, options] = fetchFn.mock.calls[0];
+        expect(url).toBe('https://texttospeech.googleapis.com/v1/text:synthesize');
+        expect(options.method).toBe('POST');
+        expect(options.headers['X-Goog-Api-Key']).toBe('test-api-key');
+        const body = JSON.parse(options.body);
+        expect(body.input.text).toBe('Světlo je zapnuté.');
+        expect(body.voice).toEqual({ languageCode: 'cs-CZ', name: 'cs-CZ-Chirp3-HD-Aoede' });
+        expect(body.audioConfig.audioEncoding).toBe('MP3');
+        expect(body.audioConfig.speakingRate).toBe(1.0);
+        // Chirp 3: HD pitch v audioConfig nepodporuje – neposílá se.
+        expect(body.audioConfig.pitch).toBeUndefined();
+        expect(playMp3).toHaveBeenCalledWith('ZmFrZS1tcDM=');
+        expect(settings.getGoogleTtsUsage().chars).toBe('Světlo je zapnuté.'.length);
+    });
+
+    it('opakovaná fráze se přehraje z cache bez volání API i bez znaků navíc', async () => {
+        await googleService.speak('Hotovo.');
+        const charsAfterFirst = settings.getGoogleTtsUsage().chars;
+        const ok = await googleService.speak('Hotovo.');
+        expect(ok).toBe(true);
+        expect(fetchFn).toHaveBeenCalledTimes(1);
+        expect(playMp3).toHaveBeenCalledTimes(2);
+        expect(settings.getGoogleTtsUsage().chars).toBe(charsAfterFirst);
+    });
+
+    it('HTTP chyba (403) -> fallback na nativní TTS bez retry', async () => {
+        fetchFn.mockResolvedValue({ ok: false, status: 403, json: async () => ({}) });
+        // Nativní engine není inicializovaný, speak tedy vrátí false,
+        // ale Google požadavek se nesmí opakovat.
+        const ok = await googleService.speak('Ahoj.');
+        expect(ok).toBe(false);
+        expect(fetchFn).toHaveBeenCalledTimes(1);
+        expect(playMp3).not.toHaveBeenCalled();
+        // Znaky se rezervují před požadavkem (konzervativně), aby
+        // timeout/chyba nemohly obejít měsíční strop.
+        expect(settings.getGoogleTtsUsage().chars).toBe('Ahoj.'.length);
+    });
+
+    it('offline/timeout (fetch rejectne) -> fallback bez retry', async () => {
+        fetchFn.mockRejectedValue(new Error('Network request failed'));
+        const ok = await googleService.speak('Ahoj.');
+        expect(ok).toBe(false);
+        expect(fetchFn).toHaveBeenCalledTimes(1);
+        // I při timeoutu se znaky počítají: syntéza se mohla na straně
+        // Googlu dokončit a zaúčtovat, strop nesmí jít obejít.
+        expect(settings.getGoogleTtsUsage().chars).toBe('Ahoj.'.length);
+    });
+
+    it('languageCode se odvozuje z hlasu, ne z jazyka nativního TTS', async () => {
+        settings.updateTTSLanguage('en-US');
+        const ok = await googleService.speak('Ahoj.');
+        expect(ok).toBe(true);
+        const body = JSON.parse(fetchFn.mock.calls[0][1].body);
+        expect(body.voice).toEqual({ languageCode: 'cs-CZ', name: 'cs-CZ-Chirp3-HD-Aoede' });
+    });
+
+    it('chyba přehrávání po syntéze -> fallback na nativní', async () => {
+        playMp3.mockResolvedValue(false);
+        const ok = await googleService.speak('Ahoj.');
+        expect(ok).toBe(false);
+        expect(fetchFn).toHaveBeenCalledTimes(1);
+    });
+
+    it('dosažený měsíční strop -> API se vůbec nevolá', async () => {
+        settings.recordGoogleTtsUsage(800000);
+        const ok = await googleService.speak('Ahoj.');
+        expect(ok).toBe(false);
+        expect(fetchFn).not.toHaveBeenCalled();
+    });
+
+    it('bez API klíče Google režim nejde zapnout a API se nevolá', async () => {
+        mockReset();
+        const noKey = new SettingsService();
+        expect(noKey.updateTtsProvider('google')).toBe(false);
+        expect(noKey.getTTSConfig().provider).toBe('native');
+        const svc = new TextToSpeechService({
+            settingsService: noKey,
+            fetchFn: fetchFn as any,
+            playMp3
+        });
+        expect(await svc.speak('Ahoj.')).toBe(false);
+        expect(fetchFn).not.toHaveBeenCalled();
+    });
+
+    it('smazání klíče přepne poskytovatele zpět na nativní', () => {
+        expect(settings.getTTSConfig().provider).toBe('google');
+        settings.updateGoogleTtsApiKey('');
+        expect(settings.getGoogleTtsApiKey()).toBe('');
+        expect(settings.getTTSConfig().provider).toBe('native');
     });
 });

@@ -83,6 +83,43 @@ Zde definujete, co má asistent dělat.
 -   **Aktivační fráze:** Spravujte seznam frází, na které bude asistent reagovat.
 -   **Zvuková zpětná vazba:** Zapněte nebo vypněte zvuky, které signalizují začátek a konec nahrávání.
 
+#### 3. Google Cloud TTS (volitelný kvalitnější hlas)
+
+Výchozí hlasová zpětná vazba běží **nativně na Androidu** (offline, zdarma).
+V Nastavení → Hlasová zpětná vazba (TTS) lze navíc zapnout **Google Cloud
+Text-to-Speech** s českým hlasem Chirp 3: HD (výchozí
+`cs-CZ-Chirp3-HD-Aoede`). Syntéza běží v cloudu přes REST API, telefon ani
+počítač nic náročného nepočítají.
+
+-   **Cena:** Chirp 3: HD má free tier **1 000 000 znaků měsíčně**, poté
+    Google účtuje 30 USD / 1 mil. znaků. Aplikace proto drží **lokální
+    strop 800 000 znaků měsíčně** (spotřebu vidíte v nastavení), opakované
+    fráze přehrává z cache a požadavky nikdy neopakuje (žádné retry).
+-   **Fallback:** Při chybě, offline stavu, chybějícím klíči nebo dosažení
+    stropu se automaticky použije nativní Android TTS.
+-   **Soukromí:** Text odpovědí se posílá Googlu (podmínky Google Cloud).
+-   **Klíč:** API klíč se ukládá jen do telefonu (mimo hlavní nastavení),
+    nikdy se neexportuje do zálohy ani nepatří do repozitáře.
+
+**Nastavení Google Cloud (jednorázově, cca 30–60 min):**
+
+1.  V [Google Cloud konzoli](https://console.cloud.google.com/) vytvořte projekt.
+2.  Zapněte **billing účet** s platební metodou – Google ho vyžaduje i pro
+    free tier, bez něj API nefunguje. Bez ochoty zapnout billing Google
+    režim nepoužívejte, nativní TTS funguje dál zdarma.
+3.  Povolte **Cloud Text-to-Speech API** (APIs & Services → Enable APIs).
+4.  Vytvořte **API klíč** (APIs & Services → Credentials) a omezte ho:
+    -   API restriction: jen Cloud Text-to-Speech API,
+    -   Application restriction: Android apps – package
+        `org.nativescript.czechvoiceassistant` + SHA-1 otisk podpisu
+        aplikace (debug/release podle buildu, který používáte).
+5.  Nastavte **rozpočtový alert** (Billing → Budgets & alerts, např. 1 €)
+    a zkontrolujte kvóty API.
+6.  Klíč vložte **pouze do nastavení aplikace v telefonu** (Nastavení →
+    Hlasová zpětná vazba → API klíč), vyberte hlas, zapněte
+    „Používat Google hlas" a ověřte tlačítkem „Testovat Google hlas".
+    V Google Cloud konzoli pak zkontrolujte spotřebu a účtování 0.
+
 ---
 
 ## Požadavky

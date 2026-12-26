@@ -58,10 +58,15 @@ export class BackupService {
      * @throws při chybě serializace.
      */
     public exportBackup(): string {
+        // Google TTS API klíč se do zálohy nikdy neexportuje. Ukládá se
+        // mimo hlavní nastavení (StorageKeys.GoogleTtsApiKey); pole zde
+        // navíc defenzivně odstraňujeme, kdyby se v nastavení objevilo.
+        const settings: AppSettings = { ...this.settingsService.getSettings() };
+        delete (settings as any).googleTtsApiKey;
         const backup: BackupData = {
             version: BACKUP_VERSION,
             exportedAt: new Date().toISOString(),
-            settings: this.settingsService.getSettings(),
+            settings,
             history: this.historyService.getHistory()
         };
         return JSON.stringify(backup, null, 2);

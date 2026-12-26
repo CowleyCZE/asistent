@@ -1,4 +1,5 @@
 import { SettingsService, Action, ActionType } from '../../app/services/settings.service';
+import { BackupService } from '../../app/services/backup.service';
 import { ApplicationSettings } from '@nativescript/core';
 import { mockReset } from '../mocks/application-settings.mock';
 
@@ -212,6 +213,82 @@ describe('SettingsService', () => {
             expect(SettingsService.SUPPORTED_RECOGNITION_LANGUAGES).toContain('en-US');
             expect(SettingsService.SUPPORTED_RECOGNITION_LANGUAGES).toContain('de-DE');
             expect(SettingsService.SUPPORTED_RECOGNITION_LANGUAGES).toContain('sk-SK');
+        });
+    });
+
+    describe('Google Cloud TTS', () => {
+        beforeEach(() => {
+            mockReset();
+            settingsService = new SettingsService();
+        });
+
+        it('výchozí je nativní poskytovatel a český Chirp hlas', () => {
+            const config = settingsService.getTTSConfig();
+            expect(config.provider).toBe('native');
+            expect(config.googleVoice).toBe('cs-CZ-Chirp3-HD-Aoede');
+            expect(config.googleApiKey).toBe('');
+        });
+
+        it('Google režim bez klíče nepovolí, s klíčem ano', () => {
+            expect(settingsService.updateTtsProvider('google')).toBe(false);
+            expect(settingsService.getTTSConfig().provider).toBe('native');
+            settingsService.updateGoogleTtsApiKey('  test-key  ');
+            expect(settingsService.getGoogleTtsApiKey()).toBe('test-key');
+            expect(settingsService.updateTtsProvider('google')).toBe(true);
+            expect(settingsService.getTTSConfig().provider).toBe('google');
+        });
+
+        it('hlas Google lze změnit, prázdný se ignoruje', () => {
+            settingsService.updateGoogleTtsVoice('cs-CZ-Chirp3-HD-Charon');
+            expect(settingsService.getTTSConfig().googleVoice).toBe('cs-CZ-Chirp3-HD-Charon');
+            settingsService.updateGoogleTtsVoice('');
+            expect(settingsService.getTTSConfig().googleVoice).toBe('cs-CZ-Chirp3-HD-Charon');
+        });
+
+        it('měsíční počítadlo znaků a strop 800 000', () => {
+            const jan = new Date(2026, 0, 15);
+            const feb = new Date(2026, 1, 1);
+            expect(settingsService.getGoogleTtsUsage(jan)).toEqual(
+                { month: '2026-01', chars: 0, cap: 800000 });
+            settingsService.recordGoogleTtsUsage(100, jan);
+            settingsService.recordGoogleTtsUsage(50, jan);
+            expect(settingsService.getGoogleTtsUsage(jan).chars).toBe(150);
+            expect(settingsService.canUseGoogleTts(799850, jan)).toBe(true);
+            expect(settingsService.canUseGoogleTts(799851, jan)).toBe(false);
+            // Nový měsíc počítadlo resetuje.
+            expect(settingsService.getGoogleTtsUsage(feb).chars).toBe(0);
+            settingsService.recordGoogleTtsUsage(10, feb);
+            expect(settingsService.getGoogleTtsUsage(feb).chars).toBe(10);
+        });
+
+        it('API klíč není v nastavení ani v exportu zálohy', () => {
+            settingsService.updateGoogleTtsApiKey('secret-test-key');
+            settingsService.updateTtsProvider('google');
+            expect(JSON.stringify(settingsService.getSettings()))
+                .not.toContain('secret-test-key');
+            const backup = new BackupService({
+                settingsService,
+                historyService: { getHistory: () => [] } as any
+            });
+            const exported = backup.exportBackup();
+            expect(exported).not.toContain('secret-test-key');
+            expect(exported).not.toContain('googleTtsApiKey');
+        });
+
+        it('import zálohy klíč neimportuje a počítadlo zachová místní', () => {
+            settingsService.recordGoogleTtsUsage(123);
+            const imported = {
+                ...settingsService.getSettings(),
+                googleTtsApiKey: 'cizi-klic',
+                ttsProvider: 'google',
+                googleTtsUsageChars: 0,
+                googleTtsUsageMonth: ''
+            };
+            expect(settingsService.importSettings(imported)).toBe(true);
+            // Bez místního klíče se Google režim z importu nezapne.
+            expect(settingsService.getTTSConfig().provider).toBe('native');
+            expect(settingsService.getGoogleTtsApiKey()).toBe('');
+            expect(settingsService.getGoogleTtsUsage().chars).toBe(123);
         });
     });
 

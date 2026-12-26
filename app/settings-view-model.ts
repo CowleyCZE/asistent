@@ -1,5 +1,5 @@
 import { Observable, Frame } from '@nativescript/core';
-import { SettingsService, Action, ActionType } from './services/settings.service';
+import { SettingsService, Action, ActionType, TtsProvider, GOOGLE_TTS_VOICES } from './services/settings.service';
 import { TextToSpeechService } from './services/text-to-speech.service';
 import { ThemeService } from './services/theme.service';
 import { serviceLocator, ServiceTokens } from './services/service-locator';
@@ -42,6 +42,12 @@ export class SettingsViewModel extends Observable {
     private _ttsRate: number = 1.0;
     private _availableLanguages: string[] = [];
 
+    // Google Cloud TTS (opt-in cloudový hlas; výchozí je nativní)
+    private _ttsProvider: TtsProvider = 'native';
+    private _googleTtsApiKey: string = '';
+    private _googleTtsVoice: string = '';
+    private _googleTtsUsageText: string = '';
+
     // Podporované jazyky rozpoznávání řeči (P3)
     private _availableRecognitionLanguages: { label: string; value: string }[] = [
         { label: 'Čeština (cs-CZ)', value: 'cs-CZ' },
@@ -81,6 +87,25 @@ export class SettingsViewModel extends Observable {
         this.ttsLanguage = settings.ttsLanguage;
         this.ttsPitch = settings.ttsPitch;
         this.ttsRate = settings.ttsRate;
+
+        // Google Cloud TTS – klíč se načítá jen do skrytého pole formuláře,
+        // ukládá se zvlášť mimo nastavení i zálohu (viz SettingsService).
+        this._googleTtsApiKey = this.settingsService.getGoogleTtsApiKey();
+        this.notifyPropertyChange('googleTtsApiKey', this._googleTtsApiKey);
+        this._googleTtsVoice = settings.googleTtsVoice;
+        this.notifyPropertyChange('googleTtsVoice', this._googleTtsVoice);
+        this._ttsProvider = settings.ttsProvider;
+        this.notifyPropertyChange('ttsProvider', this._ttsProvider);
+        this.refreshGoogleTtsUsage();
+    }
+
+    /** Aktualizuje text se spotřebou znaků Google TTS za aktuální měsíc. */
+    private refreshGoogleTtsUsage() {
+        const usage = this.settingsService.getGoogleTtsUsage();
+        this._googleTtsUsageText =
+            `Spotřeba Google TTS (${usage.month}): ${usage.chars} / ${usage.cap} znaků ` +
+            `(lokální strop; free limit je 1 000 000 znaků měsíčně)`;
+        this.notifyPropertyChange('googleTtsUsageText', this._googleTtsUsageText);
     }
 
     private loadAvailableLanguages() {
@@ -242,6 +267,62 @@ export class SettingsViewModel extends Observable {
     }
 
     get availableLanguages(): string[] { return this._availableLanguages; }
+
+    // Google Cloud TTS gettery/settery
+    /** Poskytovatel TTS: 'native' (offline) nebo 'google' (cloud). */
+    get ttsProvider(): TtsProvider { return this._ttsProvider; }
+    set ttsProvider(value: TtsProvider) {
+        // Bez API klíče Google režim nepovolíme (SettingsService to hlídá).
+        if (value === 'google' && !this._googleTtsApiKey) {
+            this.notifyPropertyChange('ttsProvider', this._ttsProvider);
+            return;
+        }
+        if (this._ttsProvider !== value) {
+            if (this.settingsService.updateTtsProvider(value)) {
+                this._ttsProvider = value;
+            }
+            this.notifyPropertyChange('ttsProvider', this._ttsProvider);
+        }
+    }
+
+    /** True, když je zapnutý Google režim (pro přepínač v UI). */
+    get googleTtsEnabled(): boolean { return this._ttsProvider === 'google'; }
+    set googleTtsEnabled(value: boolean) {
+        this.ttsProvider = value ? 'google' : 'native';
+        this.notifyPropertyChange('googleTtsEnabled', this.googleTtsEnabled);
+    }
+
+    /** Google API klíč (skryté pole; ukládá se jen do telefonu). */
+    get googleTtsApiKey(): string { return this._googleTtsApiKey; }
+    set googleTtsApiKey(value: string) {
+        if (this._googleTtsApiKey !== value) {
+            this._googleTtsApiKey = value ?? '';
+            this.settingsService.updateGoogleTtsApiKey(this._googleTtsApiKey);
+            if (!this._googleTtsApiKey && this._ttsProvider === 'google') {
+                // Smazání klíče přepne zpět na nativní TTS.
+                this._ttsProvider = 'native';
+                this.notifyPropertyChange('ttsProvider', this._ttsProvider);
+                this.notifyPropertyChange('googleTtsEnabled', false);
+            }
+            this.notifyPropertyChange('googleTtsApiKey', this._googleTtsApiKey);
+        }
+    }
+
+    /** Vybraný hlas Google Cloud TTS. */
+    get googleTtsVoice(): string { return this._googleTtsVoice; }
+    set googleTtsVoice(value: string) {
+        if (value && this._googleTtsVoice !== value) {
+            this._googleTtsVoice = value;
+            this.settingsService.updateGoogleTtsVoice(value);
+            this.notifyPropertyChange('googleTtsVoice', value);
+        }
+    }
+
+    /** Nabízené české hlasy Google Cloud TTS pro DropDown. */
+    get availableGoogleVoices(): string[] { return GOOGLE_TTS_VOICES; }
+
+    /** Text se spotřebou znaků Google TTS za aktuální měsíc. */
+    get googleTtsUsageText(): string { return this._googleTtsUsageText; }
 
     // Jazyk rozpoznávání řeči
     /** Dostupné jazyky rozpoznávání řeči pro DropDown v nastavení. */
@@ -421,6 +502,24 @@ export class SettingsViewModel extends Observable {
     public testTTS() {
         if (this.ttsEnabled) {
             this.ttsService.speak("Test hlasové zpětné vazby. Tohle je testovací zpráva.");
+        }
+    }
+
+    /**
+     * Otestuje Google Cloud TTS aktuálním hlasem a klíčem.
+     * Bez klíče nic neudělá; po testu obnoví zobrazenou spotřebu znaků.
+     */
+    public async testGoogleTTS() {
+        if (!this.ttsEnabled || !this._googleTtsApiKey) {
+            return;
+        }
+        const previous = this._ttsProvider;
+        this.settingsService.updateTtsProvider('google');
+        try {
+            await this.ttsService.speak("Test hlasu Google. Tohle je testovací zpráva.");
+        } finally {
+            this.settingsService.updateTtsProvider(previous);
+            this.refreshGoogleTtsUsage();
         }
     }
 

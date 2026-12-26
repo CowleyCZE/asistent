@@ -13,6 +13,9 @@ import { SettingsService, AppSettings } from './settings.service';
 import { HistoryService, CommandHistory } from './history.service';
 import { LoggerService } from '../utils/logger';
 import { ErrorHandler } from '../utils/error-handler';
+import {
+    BackupCipher, createAndroidBackupCipher, isEncryptedBackup
+} from './backup-crypto';
 
 /** Formát zálohy. */
 export interface BackupData {
@@ -26,6 +29,8 @@ export interface BackupData {
 export interface RestoreResult {
     success: boolean;
     errors: string[];
+    /** Nefatální upozornění (např. stará nešifrovaná záloha v1). */
+    warnings: string[];
     restoredSettings: boolean;
     restoredHistory: boolean;
 }
@@ -34,6 +39,8 @@ export interface BackupServiceDeps {
     settingsService?: SettingsService;
     historyService?: HistoryService;
     logger?: LoggerService;
+    /** Šifra zálohy (testy); výchozí Android javax.crypto implementace. */
+    cipher?: BackupCipher;
 }
 
 /** Aktuální verze formátu zálohy. */
@@ -46,21 +53,34 @@ export class BackupService {
     private settingsService: SettingsService;
     private historyService: HistoryService;
     private logger: LoggerService;
+    private cipher?: BackupCipher;
 
     constructor(deps: BackupServiceDeps = {}) {
         this.settingsService = deps.settingsService ?? new SettingsService();
         this.historyService = deps.historyService ?? new HistoryService();
         this.logger = deps.logger ?? new LoggerService();
+        this.cipher = deps.cipher;
+    }
+
+    private getCipher(): BackupCipher {
+        if (!this.cipher) {
+            this.cipher = createAndroidBackupCipher();
+        }
+        return this.cipher;
     }
 
     /**
-     * Vytvoří JSON zálohu (nastavení + historie) jako řetězec.
-     * @throws při chybě serializace.
+     * Vytvoří šifrovanou zálohu (formát v2, ASI-03) jako JSON řetězec.
+     * Nastavení obsahují tokeny a klíče, proto je heslo povinné a
+     * plaintext export se nikdy nevrací.
+     * @throws bez hesla, bez dostupné šifry nebo při chybě serializace.
      */
-    public exportBackup(): string {
-        // Google TTS API klíč se do zálohy nikdy neexportuje. Ukládá se
-        // mimo hlavní nastavení (StorageKeys.GoogleTtsApiKey); pole zde
-        // navíc defenzivně odstraňujeme, kdyby se v nastavení objevilo.
+    public exportBackup(password: string): string {
+        if (!password) {
+            throw new Error('Záloha musí být šifrovaná heslem – heslo nesmí být prázdné.');
+        }
+        // Google TTS API klíč se do zálohy nikdy neexportuje (ASI-01);
+        // ukládá se mimo hlavní nastavení, pole zde defenzivně mažeme.
         const settings: AppSettings = { ...this.settingsService.getSettings() };
         delete (settings as any).googleTtsApiKey;
         const backup: BackupData = {
@@ -69,14 +89,15 @@ export class BackupService {
             settings,
             history: this.historyService.getHistory()
         };
-        return JSON.stringify(backup, null, 2);
+        const envelope = this.getCipher().encrypt(JSON.stringify(backup), password);
+        return JSON.stringify(envelope, null, 2);
     }
 
     /**
      * Zapíše zálohu do souboru ve složce Dokumenty.
      * @returns Cesta k vytvořenému souboru, nebo null při chybě.
      */
-    public exportBackupToFile(): string | null {
+    public exportBackupToFile(password: string): string | null {
         try {
             const documents = knownFolders.documents();
             if (!documents) {
@@ -88,7 +109,7 @@ export class BackupService {
             const fileName = `cze-asistent-backup-${stamp}.json`;
             const filePath = nsPath.join(documents.path, fileName);
             const file = File.fromPath(filePath);
-            file.writeText(this.exportBackup());
+            file.writeText(this.exportBackup(password));
             this.logger.success(`Záloha exportována do: ${filePath}`);
             return filePath;
         } catch (error) {
@@ -101,10 +122,11 @@ export class BackupService {
      * Obnoví data z JSON zálohy (nastavení + historie) s validací.
      * @returns Výsledek importu s případnými chybami.
      */
-    public restoreFromJson(json: string): RestoreResult {
+    public restoreFromJson(json: string, password?: string): RestoreResult {
         const result: RestoreResult = {
             success: false,
             errors: [],
+            warnings: [],
             restoredSettings: false,
             restoredHistory: false
         };
@@ -124,6 +146,29 @@ export class BackupService {
         } catch (e) {
             result.errors.push('Záloha není platný JSON.');
             return result;
+        }
+
+        // Šifrovaná obálka v2 (ASI-03): dešifrovat heslem, uvnitř je
+        // původní payload verze 1.
+        if (isEncryptedBackup(backup)) {
+            if (!password) {
+                result.errors.push('Záloha je šifrovaná – zadej heslo zálohy.');
+                return result;
+            }
+            try {
+                backup = JSON.parse(this.getCipher().decrypt(backup, password));
+            } catch (e: any) {
+                result.errors.push(e?.message || 'Zálohu se nepodařilo dešifrovat.');
+                return result;
+            }
+        } else if (backup && typeof backup === 'object' && backup.version === BACKUP_VERSION) {
+            // Stará plaintext záloha: obnovit, ale nahlas varovat –
+            // obsahuje tokeny v čitelné podobě, po obnově ji smaž
+            // a vytvoř novou šifrovanou.
+            result.warnings.push(
+                'Záloha je ve starém nešifrovaném formátu (v1) a obsahuje '
+                + 'tokeny v čitelné podobě. Po obnově soubor smaž a vytvoř '
+                + 'novou šifrovanou zálohu.');
         }
 
         if (!backup || typeof backup !== 'object' || backup.version !== BACKUP_VERSION) {
@@ -165,8 +210,11 @@ export class BackupService {
      * Obnoví data ze souboru se zálohou.
      * @param filePath Cesta k souboru zálohy (JSON).
      */
-    public restoreFromFile(filePath: string): RestoreResult {
-        const empty: RestoreResult = { success: false, errors: [], restoredSettings: false, restoredHistory: false };
+    public restoreFromFile(filePath: string, password?: string): RestoreResult {
+        const empty: RestoreResult = {
+            success: false, errors: [], warnings: [],
+            restoredSettings: false, restoredHistory: false
+        };
         try {
             if (!File.exists(filePath)) {
                 empty.errors.push('Soubor zálohy neexistuje.');
@@ -174,7 +222,7 @@ export class BackupService {
             }
             const file = File.fromPath(filePath);
             const json = file.readTextSync(); // readText() vrací Promise<string>, zde potřebujeme synchronní čtení
-            return this.restoreFromJson(json);
+            return this.restoreFromJson(json, password);
         } catch (error) {
             ErrorHandler.handle('BackupService.restoreFromFile', error);
             empty.errors.push('Soubor zálohy se nepodařilo přečíst.');

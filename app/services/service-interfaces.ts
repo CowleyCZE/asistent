@@ -85,12 +85,12 @@ export interface ICommandProcessor {
 }
 
 export interface IBackupService {
-    /** Vytvoří JSON zálohu (nastavení + historie) jako řetězec. */
-    exportBackup(): string;
-    /** Zapíše zálohu do souboru ve složce Dokumenty; vrací cestu nebo null. */
-    exportBackupToFile(): string | null;
-    /** Obnoví data z JSON zálohy s validací. */
-    restoreFromJson(json: string): RestoreResult;
-    /** Obnoví data ze souboru se zálohou. */
-    restoreFromFile(filePath: string): RestoreResult;
+    /** Vytvoří šifrovanou zálohu v2 (nastavení + historie) jako řetězec; heslo je povinné. */
+    exportBackup(password: string): string;
+    /** Zapíše šifrovanou zálohu do souboru ve složce Dokumenty; vrací cestu nebo null. */
+    exportBackupToFile(password: string): string | null;
+    /** Obnoví data z JSON zálohy s validací; šifrovaná v2 vyžaduje heslo. */
+    restoreFromJson(json: string, password?: string): RestoreResult;
+    /** Obnoví data ze souboru se zálohou; šifrovaná v2 vyžaduje heslo. */
+    restoreFromFile(filePath: string, password?: string): RestoreResult;
 }

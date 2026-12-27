@@ -30,6 +30,25 @@ export interface BackupCipher {
 
 export const BACKUP_KDF_ITERATIONS = 210000;
 
+/**
+ * Horní hranice iterací přijatá při obnově. Počet iterací v obálce
+ * pochází ze souboru zálohy, takže bez stropu by podvržený soubor
+ * mohl obnovu zaseknout na libovolně dlouhém odvozování klíče.
+ */
+export const BACKUP_KDF_MAX_ITERATIONS = 1000000;
+
+/** Ověří počet iterací z obálky; neplatný nebo příliš vysoký odmítne. */
+export const resolveBackupIterations = (iterations: unknown): number => {
+    if (iterations === undefined || iterations === null) {
+        return BACKUP_KDF_ITERATIONS;
+    }
+    if (typeof iterations !== 'number' || !Number.isInteger(iterations)
+        || iterations < 1 || iterations > BACKUP_KDF_MAX_ITERATIONS) {
+        throw new Error('Nepodporovaný počet iterací v záloze.');
+    }
+    return iterations;
+};
+
 export const isEncryptedBackup = (v: unknown): v is EncryptedBackupEnvelope =>
     !!v && typeof v === 'object'
     && (v as any).version === 2 && (v as any).encrypted === true
@@ -114,7 +133,7 @@ export function createAndroidBackupCipher(): BackupCipher {
             const salt = android.util.Base64.decode(envelope.salt, NO_WRAP);
             const iv = android.util.Base64.decode(envelope.iv, NO_WRAP);
             const data = android.util.Base64.decode(envelope.data, NO_WRAP);
-            const iterations = envelope.iterations || BACKUP_KDF_ITERATIONS;
+            const iterations = resolveBackupIterations(envelope.iterations);
             const key = deriveKey(password, salt, iterations);
             let plainBytes: any;
             try {
